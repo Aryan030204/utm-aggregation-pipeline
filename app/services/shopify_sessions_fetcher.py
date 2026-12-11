@@ -8,7 +8,7 @@ from app.product_utm.config import ProductUTMConfig
 from app.product_utm.models import BrandContext, StageError
 from app.product_utm.services.graphql_request_manager import GraphQLRequestManager
 from app.utils.logger import get_logger
-from app.utils.store_time import store_local_hour
+from app.utils.store_time import naive_hours_are_utc, store_local_hour
 
 logger = get_logger(__name__)
 
@@ -28,9 +28,22 @@ class ShopifySessionsFetcher:
         )
 
     def fetch_hourly_rows(self, metric_date: str) -> list[dict[str, Any]]:
-        return self._fetch_all_pages(
+        rows = self._fetch_all_pages(
             lambda page_size, offset: self._build_query(metric_date, hourly=True, page_size=page_size, offset=offset)
         )
+        # Rows carry Shopify's raw hour value until here: whether a value without an offset is UTC is decided
+        # from all of the day's values at once.
+        raw_hours = [row["hour"] for row in rows]
+        naive_is_utc = naive_hours_are_utc(raw_hours, metric_date, metric_date)
+        if raw_hours:
+            logger.info(
+                "[%s] %s hourly sessions: Shopify hour value e.g. %r, read as %s",
+                self.brand.brand_name, metric_date, raw_hours[0],
+                "UTC" if naive_is_utc else "offset-aware / store time",
+            )
+        for row in rows:
+            row["hour"] = store_local_hour(row["hour"], self.brand.store_timezone, naive_is_utc)
+        return rows
 
     def _fetch_all_pages(self, build_query: Callable[[int, int], str]) -> list[dict[str, Any]]:
         page_size = ProductUTMConfig.SHOPIFYQL_ORDERS_PAGE_SIZE
@@ -97,7 +110,7 @@ class ShopifySessionsFetcher:
         for raw_row in raw_rows:
             row = self._coerce_row_to_dict(columns, raw_row)
             normalized.append({
-                "hour": store_local_hour(row.get("hour"), self.brand.store_timezone) if "hour" in row else None,
+                "hour": row.get("hour") if "hour" in row else None,  # converted in fetch_hourly_rows
                 "utm_source": self._normalize_source(row.get("utm_source")),
                 "utm_medium": self._normalize_dimension(row.get("utm_medium")),
                 "utm_campaign": self._normalize_dimension(row.get("utm_campaign")),

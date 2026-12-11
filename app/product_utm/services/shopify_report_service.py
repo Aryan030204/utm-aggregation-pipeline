@@ -6,7 +6,7 @@ from typing import Any
 from app.product_utm.models import BrandContext
 from app.product_utm.services.graphql_request_manager import GraphQLRequestManager
 from app.utils.logger import get_logger
-from app.utils.store_time import store_local_hour
+from app.utils.store_time import naive_hours_are_utc, store_local_datetime, store_local_hour
 
 logger = get_logger(__name__)
 
@@ -14,6 +14,7 @@ logger = get_logger(__name__)
 class ShopifyReportService:
     def __init__(self, brand: BrandContext, request_manager: GraphQLRequestManager, debug_mapping: bool = False):
         self.brand = brand
+        self._range_start: date | None = None  # start of the hourly range being normalised
         self.request_manager = request_manager
         self.debug_mapping = debug_mapping
 
@@ -28,6 +29,7 @@ class ShopifyReportService:
 
     def fetch_hourly_rows(self, start_date: date, end_date: date, landing_page_lookup: dict[str, int]) -> list[dict[str, Any]]:
         query = self._build_hourly_shopifyql_query(start_date, end_date, sorted(landing_page_lookup))
+        self._range_start = start_date
         return self._normalize_rows(
             self.request_manager.execute_shopifyql(query),
             "hourly",
@@ -83,6 +85,16 @@ class ShopifyReportService:
             logger.info("[%s] Shopify returned zero %s report rows.", self.brand.brand_name, granularity)
             return []
 
+        naive_is_utc = False
+        if granularity == "hourly":
+            raw_hours = [self._coerce_row_to_dict(columns, raw_row).get("hour") for raw_row in raw_rows]
+            naive_is_utc = naive_hours_are_utc(raw_hours, self._range_start or default_date, default_date)
+            logger.info(
+                "[%s] hourly product sessions: Shopify hour value e.g. %r, read as %s",
+                self.brand.brand_name, raw_hours[0] if raw_hours else None,
+                "UTC" if naive_is_utc else "offset-aware / store time",
+            )
+
         normalized_rows: list[dict[str, Any]] = []
         skipped_rows = 0
         seen_shopify_paths: list[str] = []
@@ -101,15 +113,23 @@ class ShopifyReportService:
                 skipped_rows += 1
                 continue
 
+            local_hour = (
+                store_local_datetime(row.get("hour"), self.brand.store_timezone, naive_is_utc)
+                if granularity == "hourly"
+                else None
+            )
             normalized = {
-                "date": self._extract_date(row.get("day") or row.get("hour")) or default_date.isoformat(),
+                # the hour's own date in store time (a store's early hours are the day before in UTC)
+                "date": (local_hour.date().isoformat() if local_hour else None)
+                or self._extract_date(row.get("day") or row.get("hour"))
+                or default_date.isoformat(),
                 "product_id": int(product_id),
                 "utm_source": self._normalize_dimension(row.get("utm_source")),
                 "sessions": int(float(row.get("sessions", 0) or 0)),
                 "atc_sessions": int(float(row.get("sessions_with_cart_additions", 0) or 0)),
             }
             if granularity == "hourly":
-                normalized["hour"] = store_local_hour(row.get("hour"), self.brand.store_timezone)
+                normalized["hour"] = store_local_hour(row.get("hour"), self.brand.store_timezone, naive_is_utc)
             normalized_rows.append(normalized)
             if isinstance(landing_page_path, str):
                 mapped_paths.add(landing_page_path)
