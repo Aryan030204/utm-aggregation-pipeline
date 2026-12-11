@@ -8,6 +8,7 @@ from app.product_utm.config import ProductUTMConfig
 from app.product_utm.models import BrandContext, StageError
 from app.product_utm.services.graphql_request_manager import GraphQLRequestManager
 from app.utils.logger import get_logger
+from app.utils.store_time import store_local_hour
 
 logger = get_logger(__name__)
 
@@ -96,7 +97,7 @@ class ShopifySessionsFetcher:
         for raw_row in raw_rows:
             row = self._coerce_row_to_dict(columns, raw_row)
             normalized.append({
-                "hour": self._extract_hour(row.get("hour")) if "hour" in row else None,
+                "hour": store_local_hour(row.get("hour"), self.brand.store_timezone) if "hour" in row else None,
                 "utm_source": self._normalize_source(row.get("utm_source")),
                 "utm_medium": self._normalize_dimension(row.get("utm_medium")),
                 "utm_campaign": self._normalize_dimension(row.get("utm_campaign")),
@@ -119,17 +120,6 @@ class ShopifySessionsFetcher:
         text = str(value).strip()
         return text if text else "Unknown"
 
-    @staticmethod
-    def _extract_hour(value: Any) -> int:
-        if value is None:
-            return 0
-        if isinstance(value, int):
-            return value
-        text = str(value).replace("Z", "+00:00")
-        try:
-            return datetime.fromisoformat(text).hour
-        except ValueError:
-            return int(text.split("T", 1)[1][:2])
 
     @staticmethod
     def _coerce_row_to_dict(columns: list[str], raw_row: Any) -> dict[str, Any]:

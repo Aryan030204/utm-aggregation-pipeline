@@ -6,3 +6,4 @@ python-dotenv==1.0.1
 requests>=2.31.0
 pycryptodome>=3.20.0
 apscheduler==3.11.2
+tzdata>=2024.1

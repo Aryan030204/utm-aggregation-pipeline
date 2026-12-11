@@ -6,6 +6,7 @@ from typing import Any
 from app.product_utm.models import BrandContext
 from app.product_utm.services.graphql_request_manager import GraphQLRequestManager
 from app.utils.logger import get_logger
+from app.utils.store_time import store_local_hour
 
 logger = get_logger(__name__)
 
@@ -108,7 +109,7 @@ class ShopifyReportService:
                 "atc_sessions": int(float(row.get("sessions_with_cart_additions", 0) or 0)),
             }
             if granularity == "hourly":
-                normalized["hour"] = self._extract_hour(row.get("hour"))
+                normalized["hour"] = store_local_hour(row.get("hour"), self.brand.store_timezone)
             normalized_rows.append(normalized)
             if isinstance(landing_page_path, str):
                 mapped_paths.add(landing_page_path)
@@ -143,18 +144,6 @@ class ShopifyReportService:
             return text[:10]
         return text
 
-    @staticmethod
-    def _extract_hour(value: Any) -> int:
-        if value is None:
-            return 0
-        if isinstance(value, int):
-            return value
-        text = str(value).replace("Z", "+00:00")
-        try:
-            parsed = datetime.fromisoformat(text)
-            return parsed.hour
-        except ValueError:
-            return int(text.split("T", 1)[1][:2])
 
     @staticmethod
     def _build_path_clause(landing_page_paths: list[str]) -> str:
